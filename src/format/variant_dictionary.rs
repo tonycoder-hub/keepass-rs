@@ -91,11 +91,26 @@ impl VariantDictionary {
             pos += value_length;
 
             let value = match value_type {
-                U32_TYPE_ID => VariantDictionaryValue::UInt32(LittleEndian::read_u32(value_buffer)),
-                U64_TYPE_ID => VariantDictionaryValue::UInt64(LittleEndian::read_u64(value_buffer)),
-                BOOL_TYPE_ID => VariantDictionaryValue::Bool(value_buffer != [0]),
-                I32_TYPE_ID => VariantDictionaryValue::Int32(LittleEndian::read_i32(value_buffer)),
-                I64_TYPE_ID => VariantDictionaryValue::Int64(LittleEndian::read_i64(value_buffer)),
+                U32_TYPE_ID => {
+                    expect_len(value_type, value_buffer, 4)?;
+                    VariantDictionaryValue::UInt32(LittleEndian::read_u32(value_buffer))
+                }
+                U64_TYPE_ID => {
+                    expect_len(value_type, value_buffer, 8)?;
+                    VariantDictionaryValue::UInt64(LittleEndian::read_u64(value_buffer))
+                }
+                BOOL_TYPE_ID => {
+                    expect_len(value_type, value_buffer, 1)?;
+                    VariantDictionaryValue::Bool(value_buffer != [0])
+                }
+                I32_TYPE_ID => {
+                    expect_len(value_type, value_buffer, 4)?;
+                    VariantDictionaryValue::Int32(LittleEndian::read_i32(value_buffer))
+                }
+                I64_TYPE_ID => {
+                    expect_len(value_type, value_buffer, 8)?;
+                    VariantDictionaryValue::Int64(LittleEndian::read_i64(value_buffer))
+                }
                 STR_TYPE_ID => {
                     VariantDictionaryValue::String(String::from_utf8_lossy(value_buffer).to_string())
                 }
@@ -330,6 +345,18 @@ impl<'a> From<&'a VariantDictionaryValue> for Option<&'a Vec<u8>> {
     }
 }
 
+fn expect_len(value_type: u8, value_buffer: &[u8], expected: usize) -> Result<(), VariantDictionaryError> {
+    if value_buffer.len() != expected {
+        Err(VariantDictionaryError::InvalidValueLength {
+            value_type,
+            expected,
+            actual: value_buffer.len(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// Errors while parsing a VariantDictionary
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -346,6 +373,17 @@ pub enum VariantDictionaryError {
     InvalidValueType {
         /// The value type identifier that was encountered
         value_type: u8,
+    },
+
+    /// A typed value did not have the length required by its type (4, 8, or 1 bytes).
+    #[error("Invalid value length for type {value_type}: expected {expected} bytes, got {actual}")]
+    InvalidValueLength {
+        /// The value type identifier that was encountered
+        value_type: u8,
+        /// The number of bytes this type requires
+        expected: usize,
+        /// The number of bytes declared for the value
+        actual: usize,
     },
 
     /// A required key was missing from the VariantDictionary.
@@ -404,6 +442,89 @@ mod variant_dictionary_tests {
         ));
 
         Ok(())
+    }
+
+    #[test]
+    fn typed_value_must_match_declared_length() {
+        // UInt64 (0x05) item "I" with a 0-byte value, as in issue #395
+        let res = VariantDictionary::parse(&hex!("00010501000000490000000000"));
+        assert!(
+            matches!(
+                res,
+                Err(VariantDictionaryError::InvalidValueLength {
+                    value_type: U64_TYPE_ID,
+                    expected: 8,
+                    actual: 0
+                })
+            ),
+            "UInt64 with 0-byte value: {:?}",
+            res
+        );
+
+        // UInt32 with a 2-byte value
+        //          ver t key_len key val_len value term
+        let res = VariantDictionary::parse(&hex!("000104010000004102000000ABCD00"));
+        assert!(
+            matches!(
+                res,
+                Err(VariantDictionaryError::InvalidValueLength {
+                    value_type: U32_TYPE_ID,
+                    expected: 4,
+                    actual: 2
+                })
+            ),
+            "UInt32 with 2-byte value: {:?}",
+            res
+        );
+
+        // Bool with a 0-byte value
+        let res = VariantDictionary::parse(&hex!("00010801000000420000000000"));
+        assert!(
+            matches!(
+                res,
+                Err(VariantDictionaryError::InvalidValueLength {
+                    value_type: BOOL_TYPE_ID,
+                    expected: 1,
+                    actual: 0
+                })
+            ),
+            "Bool with 0-byte value: {:?}",
+            res
+        );
+
+        // Int32 with a 3-byte value
+        let res = VariantDictionary::parse(&hex!("00010C010000004303000000AABBCC00"));
+        assert!(
+            matches!(
+                res,
+                Err(VariantDictionaryError::InvalidValueLength {
+                    value_type: I32_TYPE_ID,
+                    expected: 4,
+                    actual: 3
+                })
+            ),
+            "Int32 with 3-byte value: {:?}",
+            res
+        );
+
+        // Int64 with a 7-byte value
+        let res = VariantDictionary::parse(&hex!("00010D0100000044070000000102030405060700"));
+        assert!(
+            matches!(
+                res,
+                Err(VariantDictionaryError::InvalidValueLength {
+                    value_type: I64_TYPE_ID,
+                    expected: 8,
+                    actual: 7
+                })
+            ),
+            "Int64 with 7-byte value: {:?}",
+            res
+        );
+
+        // Exact lengths still parse
+        let res = VariantDictionary::parse(&hex!("0001080100000042010000000100"));
+        assert_eq!(res.unwrap().get_typed::<bool>("B").unwrap(), &true);
     }
 
     #[test]

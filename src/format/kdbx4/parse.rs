@@ -196,7 +196,8 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
             }
 
             HEADER_COMPRESSION_ID => {
-                compression_config = Some(CompressionConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                let compression_id = read_u32_le(entry_buffer).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
+                compression_config = Some(CompressionConfig::try_from(compression_id)?);
             }
 
             HEADER_MASTER_SEED => master_seed = Some(entry_buffer.to_vec()),
@@ -316,7 +317,8 @@ fn parse_inner_header(
             INNER_HEADER_END => break,
 
             INNER_HEADER_RANDOM_STREAM_ID => {
-                inner_random_stream = Some(InnerCipherConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                let stream_id = read_u32_le(entry_buffer).ok_or(Kdbx4InnerHeaderError::UnexpectedEof)?;
+                inner_random_stream = Some(InnerCipherConfig::try_from(stream_id)?);
             }
 
             INNER_HEADER_RANDOM_STREAM_KEY => inner_random_stream_key = Some(entry_buffer.to_vec()),
@@ -407,4 +409,47 @@ pub enum Kdbx4OpenError {
     /// Errors related to the HMAC-verified block stream of the KDBX4 file
     #[error(transparent)]
     BlockStream(#[from] hmac_block_stream::BlockStreamError),
+}
+
+fn read_u32_le(buf: &[u8]) -> Option<u32> {
+    buf.get(..4).map(LittleEndian::read_u32)
+}
+
+#[cfg(test)]
+mod short_header_field_tests {
+    use super::*;
+
+    #[test]
+    fn short_compression_id_returns_error() {
+        // entry type, length 0, then an end marker — must not panic on read_u32
+        let data = [HEADER_COMPRESSION_ID, 0, 0, 0, 0, HEADER_END, 0, 0, 0, 0];
+        let res = parse_outer_header(&data);
+        assert!(
+            matches!(res, Err(Kdbx4OuterHeaderError::UnexpectedEof)),
+            "short compression id should be UnexpectedEof"
+        );
+    }
+
+    #[test]
+    fn short_inner_random_stream_id_returns_error() {
+        let data = [
+            INNER_HEADER_RANDOM_STREAM_ID,
+            2,
+            0,
+            0,
+            0,
+            0xAA,
+            0xBB,
+            INNER_HEADER_END,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let res = parse_inner_header(&data);
+        assert!(
+            matches!(res, Err(Kdbx4InnerHeaderError::UnexpectedEof)),
+            "short inner stream id should be UnexpectedEof"
+        );
+    }
 }
